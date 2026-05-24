@@ -23,11 +23,14 @@ class Settings(BaseSettings):
     max_tokens_per_turn: int = 4096
     conversation_window_size: int = 20
     stream_output: bool = True
+    prompt_mode: str = "default"
 
     # ---- Security ----
     workspace_root: str = "."
     auto_approve_safe_ops: bool = True
-    require_approval_moderate: bool = True
+    # Default: auto-approve moderate tools. Only truly dangerous commands
+    # (rm -rf, sudo, chmod, etc.) require explicit user approval.
+    require_approval_moderate: bool = False
 
     # ---- Logging ----
     log_level: str = "INFO"

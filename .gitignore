@@ -31,6 +31,11 @@ Thumbs.db
 .coverage
 htmlcov/
 
+# Generated HTML outputs (keep templates, ignore generated files)
+*.html
+!.claude/skills/**/*.html
+!src/enviro_agent/tools/builtin/templates/**/*.html
+
 # Node
 node_modules/
 node.zip
@@ -38,3 +43,7 @@ package.json
 package-lock.json
 .npmrc
 skills-lock.json
+
+# Output / temp
+output.txt
+*.pyc

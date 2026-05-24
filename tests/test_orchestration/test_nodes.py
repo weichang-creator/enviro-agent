@@ -233,7 +233,11 @@ class TestActNode:
             {"name": "echo", "arguments": '{"text": "hi"}', "id": "call_1"}
         ])
         result = await act_node(state, registry, security)
-        assert "[BLOCKED]" in result["observation"]
+        # Blocked ops now set pending_approval instead of [BLOCKED] text
+        assert result.get("pending_approval")
+        assert len(result["pending_approval"]) == 1
+        assert result["pending_approval"][0]["name"] == "echo"
+        assert result["tool_calls"] is None  # cleared to prevent infinite loop
 
     async def test_produces_tool_messages(self, registry, security):
         state = _make_state(tool_calls=[
@@ -331,10 +335,11 @@ class TestThinkNode:
         assert len(result["tool_calls"]) == 1
         tc = result["tool_calls"][0]
         assert tc["name"] == "echo"
-        assert tc["arguments"] == '{"text": "test"}'
-        # Check embedded in assistant message
+        assert tc["arguments"] == {"text": "test"}
+        # Check embedded in assistant message (LC format for LangGraph)
         msg = result["messages"][0]
-        assert msg["tool_calls"][0]["function"]["name"] == "echo"
+        assert msg["tool_calls"][0]["name"] == "echo"
+        assert msg["tool_calls"][0]["type"] == "tool_call"
 
     async def test_error_event(self, mock_client, registry, state):
         mock_client.chat_stream.return_value = MockChatStream([

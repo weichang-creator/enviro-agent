@@ -12,13 +12,17 @@ from enviro_agent.cognition.thinking_router import ThinkingRouter
 from enviro_agent.config import Settings
 from enviro_agent.crosscutting.security import SecurityManager
 from enviro_agent.memory.conversation import ConversationMemory
+from enviro_agent.crosscutting.metacognition import Metacognition
+from enviro_agent.memory.summarizer import Summarizer
 from enviro_agent.orchestration.nodes import (
     act_node,
     decide_node,
+    evaluate_node,
     respond_node,
     think_node,
 )
 from enviro_agent.orchestration.state import AgentState, create_initial_state
+from enviro_agent.orchestration.task_decomposer import TaskDecomposer
 from enviro_agent.tools.registry import ToolRegistry
 
 logger = logging.getLogger(__name__)
@@ -75,12 +79,16 @@ class AgentGraph:
             require_moderate=settings.require_approval_moderate,
         )
         self.memory = memory
+        self.loom: Any | None = None  # Set by the caller (GradioApp)
         self.router = ThinkingRouter(
             fast_model=settings.deepseek_model,
             slow_model=settings.deepseek_reasoner_model,
         )
         self.max_iterations = min(settings.max_iterations, 30)
         self._checkpointer = MemorySaver()
+        self._decomposer = TaskDecomposer(self.client)
+        self._metacognition = Metacognition(self.client)
+        self._summarizer = Summarizer(self.client)
         self._graph = self._build_graph()
 
     def _build_graph(self) -> StateGraph:
@@ -93,6 +101,7 @@ class AgentGraph:
                 client=self.client,
                 tool_registry=self.tool_registry,
                 router=self.router,
+                summarizer=self._summarizer,
             ),
         )
         graph.add_node(
@@ -104,6 +113,10 @@ class AgentGraph:
             ),
         )
         graph.add_node("respond", respond_node)
+        graph.add_node(
+            "evaluate",
+            partial(evaluate_node, metacognition=self._metacognition),
+        )
 
         graph.set_entry_point("think")
 
@@ -112,7 +125,8 @@ class AgentGraph:
             partial(decide_node, max_iterations=self.max_iterations),
             {"act": "act", "respond": "respond"},
         )
-        graph.add_edge("act", "think")
+        graph.add_edge("act", "evaluate")
+        graph.add_edge("evaluate", "think")
         graph.add_edge("respond", END)
 
         return graph.compile(checkpointer=self._checkpointer)
@@ -121,17 +135,44 @@ class AgentGraph:
         self,
         user_input: str,
         session_id: str | None = None,
+        prompt_mode: str | None = None,
+        decompose: bool = False,
     ) -> dict[str, Any]:
         """Execute the ReAct loop for a single user input.
 
         Args:
             user_input: The user's message.
             session_id: Optional session identifier for checkpointing.
+            prompt_mode: Optional system prompt mode key. Defaults to settings.
+            decompose: If True, use LLM to break the task into subtasks first.
 
         Returns:
             Final AgentState dict after the loop completes.
         """
-        initial_state = create_initial_state(user_input, session_id)
+        augmented_input = user_input
+        if decompose:
+            try:
+                subtasks = await self._decomposer.decompose(user_input)
+                if len(subtasks) > 1:
+                    plan_lines = [
+                        "## Task Plan\n",
+                        "The user's request has been broken into these subtasks:\n",
+                    ]
+                    for st in subtasks:
+                        deps = st.get("depends_on", [])
+                        dep_note = f" (after step(s) {', '.join(map(str, deps))})" if deps else ""
+                        plan_lines.append(
+                            f"- [ ] Step {st['id']}: {st['description']}{dep_note}"
+                        )
+                    plan_text = "\n".join(plan_lines)
+                    augmented_input = f"{plan_text}\n\n---\n\nUser request: {user_input}"
+            except Exception as exc:
+                logger.warning("Task decomposition failed: %s", exc)
+
+        initial_state = create_initial_state(
+            augmented_input, session_id,
+            prompt_mode=prompt_mode or self.settings.prompt_mode,
+        )
         config = {"configurable": {"thread_id": initial_state["session_id"]}}
         final_state = await self._graph.ainvoke(initial_state, config)
 
@@ -145,6 +186,8 @@ class AgentGraph:
         self,
         user_input: str,
         session_id: str | None = None,
+        prompt_mode: str | None = None,
+        decompose: bool = False,
     ) -> AsyncGenerator[dict[str, Any], None]:
         """Execute the ReAct loop and stream events as they happen.
 
@@ -158,11 +201,44 @@ class AgentGraph:
         Args:
             user_input: The user's message.
             session_id: Optional session identifier for checkpointing.
+            prompt_mode: Optional system prompt mode key. Defaults to settings.
+            decompose: If True, use LLM to break the task into subtasks first.
 
         Yields:
             Streamed events from the agent graph execution.
         """
-        initial_state = create_initial_state(user_input, session_id)
+        # Optional task decomposition
+        plan_text: str | None = None
+        if decompose:
+            yield {"type": "plan_start", "message": "Analyzing task..."}
+            try:
+                subtasks = await self._decomposer.decompose(user_input)
+                if len(subtasks) > 1:
+                    plan_lines = [
+                        "## Task Plan",
+                        "",
+                        "The user's request has been broken into these subtasks:",
+                        "",
+                    ]
+                    for st in subtasks:
+                        deps = st.get("depends_on", [])
+                        dep_note = f" (after step(s) {', '.join(map(str, deps))})" if deps else ""
+                        plan_lines.append(
+                            f"- [ ] Step {st['id']}: {st['description']}{dep_note}"
+                        )
+                    plan_text = "\n".join(plan_lines)
+                    yield {"type": "plan", "content": plan_text}
+            except Exception as exc:
+                logger.warning("Task decomposition failed: %s", exc)
+
+        augmented_input = user_input
+        if plan_text:
+            augmented_input = f"{plan_text}\n\n---\n\nUser request: {user_input}"
+
+        initial_state = create_initial_state(
+            augmented_input, session_id,
+            prompt_mode=prompt_mode or self.settings.prompt_mode,
+        )
         config = {"configurable": {"thread_id": initial_state["session_id"]}}
 
         final_state_for_memory: dict[str, Any] | None = None
@@ -206,6 +282,15 @@ class AgentGraph:
                             "name": tc.get("name", "unknown"),
                         }
 
+                pending = event.get("pending_approval")
+                if pending:
+                    for pa in pending:
+                        yield {
+                            "type": "approval_required",
+                            "tool_name": pa.get("name", "unknown"),
+                            "arguments": pa.get("arguments", {}),
+                        }
+
             yield {"type": "done"}
 
             # Persist messages to memory after completion
@@ -217,16 +302,41 @@ class AgentGraph:
             yield {"type": "error", "message": str(exc)}
 
     async def _save_to_memory(self, state: dict[str, Any]) -> None:
-        """Extract messages from final state and persist to ConversationMemory."""
-        if not self.memory:
-            return
+        """Extract messages from final state and persist to ConversationMemory.
+
+        Also consolidates key learnings into the Loom long-term adapter if available.
+        """
         messages = state.get("messages", [])
-        for msg in messages:
-            role, content = _extract_role_content(msg)
-            if role in ("user", "assistant") and content:
-                # Only add messages not already in memory (dedup by checking last N)
-                existing = self.memory.get_history()
-                if not any(
-                    _extract_role_content(m) == (role, content) for m in existing
-                ):
-                    await self.memory.add_message(role, content)
+        user_content = ""
+        assistant_content = ""
+
+        if self.memory:
+            for msg in messages:
+                role, content = _extract_role_content(msg)
+                if role in ("user", "assistant") and content:
+                    existing = self.memory.get_history()
+                    if not any(
+                        _extract_role_content(m) == (role, content) for m in existing
+                    ):
+                        await self.memory.add_message(role, content)
+                    if role == "user":
+                        user_content = content
+                    elif role == "assistant":
+                        assistant_content = content
+
+        # Auto-consolidate key facts into Loom for cross-session recall
+        if self.loom and user_content and assistant_content:
+            try:
+                # Store as a concise fact for future context injection
+                topic = user_content[:80]
+                snippet = assistant_content[:500] if len(assistant_content) > 500 else assistant_content
+                await self.loom.store(
+                    key=f"conversation::{topic}",
+                    value=snippet,
+                    metadata={
+                        "type": "conversation_snippet",
+                        "user_query": user_content[:200],
+                    },
+                )
+            except Exception as exc:
+                logger.warning("Loom consolidation failed: %s", exc)

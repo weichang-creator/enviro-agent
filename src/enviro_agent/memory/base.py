@@ -21,6 +21,18 @@ class MemoryEntry:
     metadata: dict[str, Any] = field(default_factory=dict)
     score: float = 0.0
 
+    def __getitem__(self, item: str) -> Any:
+        """Dict-style access for backwards compatibility (entry["key"])."""
+        if item == "key":
+            return self.key
+        if item == "value":
+            return self.value
+        if item == "metadata":
+            return self.metadata
+        if item == "score":
+            return self.score
+        raise KeyError(item)
+
 
 class BaseMemory(ABC):
     """Abstract interface for memory backends.

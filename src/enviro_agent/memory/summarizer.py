@@ -49,7 +49,7 @@ class Summarizer:
         if len(messages) <= keep_last:
             return ""
 
-        to_summarize = messages[:-keep_last]
+        to_summarize = messages[:-keep_last] if keep_last else messages[:]
         conversation_text = "\n".join(
             f"[{m.get('role', '?')}] {m.get('content', '')}"
             for m in to_summarize

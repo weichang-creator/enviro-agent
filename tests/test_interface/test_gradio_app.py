@@ -19,6 +19,8 @@ class TestCreateDefaultRegistry:
         assert "write_file" in names
         assert "list_dir" in names
         assert "bash" in names
+        assert "python_exec" in names
+        assert "web_search" in names
 
     def test_tools_use_workspace_root(self, temp_workspace):
         from enviro_agent.config import Settings

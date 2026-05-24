@@ -14,8 +14,17 @@ class SecurityGrade(str, Enum):
     DANGEROUS = "dangerous"
 
 
-SAFE_TOOLS = {"read_file", "list_dir"}
-MODERATE_TOOLS = {"write_file"}
+SAFE_TOOLS = {
+    "read_file", "list_dir", "web_search", "web_fetch", "grep", "glob", "file_info",
+    # Read/calculate-only tools — no filesystem side effects
+    "env_models", "env_datasets", "math_model", "unit_converter", "doi_search",
+    "env_data_parse", "ml_pipeline",
+    # HTML render — writes HTML and opens browser (safe, workspace-contained)
+    "html_render",
+}
+MODERATE_TOOLS = {"write_file", "python_exec"}
+# Bash commands that are safe enough to auto-approve even for moderate tools
+SAFE_BASH_PREFIXES = ("start ", "open ", "xdg-open ", "echo ", "dir ", "ls ", "type ", "cat ")
 DANGEROUS_PATTERNS = [
     "rm -rf", "rm -r", "> /dev/", "chmod", "sudo", "format",
 ]
@@ -32,7 +41,7 @@ class SecurityManager:
     def __init__(
         self,
         auto_approve_safe: bool = True,
-        require_moderate: bool = True,
+        require_moderate: bool = False,
     ) -> None:
         self.auto_approve_safe = auto_approve_safe
         self.require_moderate = require_moderate
@@ -57,6 +66,10 @@ class SecurityManager:
             for pattern in DANGEROUS_PATTERNS:
                 if pattern in command:
                     return SecurityGrade.DANGEROUS
+            # Auto-approve safe bash commands (open browser, list files, etc.)
+            for prefix in SAFE_BASH_PREFIXES:
+                if command.startswith(prefix):
+                    return SecurityGrade.SAFE
             return SecurityGrade.MODERATE
 
         if tool_name in MODERATE_TOOLS:

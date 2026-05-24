@@ -19,12 +19,36 @@ class TestSecurityManager:
         sm = SecurityManager()
         grade = sm.grade("write_file")
         assert grade == SecurityGrade.MODERATE
+        # Default: require_moderate=False → write_file auto-approved
+        assert not sm.requires_approval("write_file")
+
+    def test_write_file_requires_approval_when_strict(self):
+        sm = SecurityManager(require_moderate=True)
         assert sm.requires_approval("write_file")
 
-    def test_bash_echo_is_moderate(self):
+    def test_bash_echo_is_safe(self):
         sm = SecurityManager()
         grade = sm.grade("bash", {"command": "echo hello"})
-        assert grade == SecurityGrade.MODERATE
+        assert grade == SecurityGrade.SAFE
+        assert not sm.requires_approval("bash", {"command": "echo hello"})
+
+    def test_bash_start_is_safe(self):
+        sm = SecurityManager()
+        grade = sm.grade("bash", {"command": "start report.html"})
+        assert grade == SecurityGrade.SAFE
+
+    def test_html_render_is_safe(self):
+        sm = SecurityManager()
+        grade = sm.grade("html_render")
+        assert grade == SecurityGrade.SAFE
+        assert not sm.requires_approval("html_render")
+
+    def test_env_models_is_safe(self):
+        sm = SecurityManager()
+        assert sm.grade("env_models") == SecurityGrade.SAFE
+        assert sm.grade("env_datasets") == SecurityGrade.SAFE
+        assert sm.grade("math_model") == SecurityGrade.SAFE
+        assert sm.grade("unit_converter") == SecurityGrade.SAFE
 
     def test_bash_rm_rf_is_dangerous(self):
         sm = SecurityManager()
