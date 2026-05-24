@@ -4,6 +4,7 @@ import asyncio
 import logging
 from typing import Any, AsyncGenerator
 
+import httpx
 from openai import AsyncOpenAI
 
 from enviro_agent.config import Settings
@@ -11,6 +12,13 @@ from enviro_agent.config import Settings
 logger = logging.getLogger(__name__)
 
 EventStream = AsyncGenerator[dict[str, Any], None]
+
+_API_TIMEOUT = httpx.Timeout(
+    connect=15.0,   # TCP handshake
+    read=300.0,     # Time to first byte of response (5 min)
+    write=30.0,     # Time to send request body
+    pool=10.0,      # Time to get connection from pool
+)
 
 
 class DeepSeekClient:
@@ -26,6 +34,7 @@ class DeepSeekClient:
             api_key=settings.deepseek_api_key,
             base_url=settings.deepseek_base_url,
             max_retries=2,
+            timeout=_API_TIMEOUT,
         )
         self._model = settings.deepseek_model
 
@@ -91,11 +100,13 @@ class DeepSeekClient:
 
             except Exception as exc:
                 last_error = exc
+                wait = [2, 5, 10][attempt] if attempt < 3 else 10
                 logger.warning(
-                    "DeepSeek API error (attempt %d/3): %s", attempt + 1, exc
+                    "DeepSeek API error (attempt %d/3, retry in %ds): %s",
+                    attempt + 1, wait, exc,
                 )
                 if attempt < 2:
-                    await asyncio.sleep(2**attempt)
+                    await asyncio.sleep(wait)
 
         logger.error("DeepSeek API call failed after 3 attempts: %s", last_error)
         yield {"type": "error", "message": str(last_error)}
